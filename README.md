@@ -23,6 +23,44 @@ The method has the following properties
 
 Full documentation for the **regenie** can be found [here](https://rgcgithub.github.io/regenie/).
 
+## This fork: `--reri` (relative excess risk due to interaction)
+
+This branch is regenie v4.1.3.1 plus an additive-scale interaction output for binary traits (version string `4.1.3.1.gz-reri`). A Docker build is in `Dockerfile` and `reri/`; the diff against upstream is `reri/regenie-4.1.3.1-reri.patch`.
+
+### What changed relative to upstream regenie
+
+1. **New option `--reri`** (step 2). It needs a binary trait (`--bt`) and `--interaction <E>` with a single covariate E coded 0/1. It implies `--no-condtl` and adds two rows per variant to the interaction output, next to the usual rows (`ADD-INT_SNP`, `ADD-INT_SNPx<E>`, `ADD-INT_2DF`):
+   - `ADD-INT_RERI`: RERI per copy of ALLELE1
+   - `ADD-INT_RERI_A0`: RERI per copy of ALLELE0
+
+   Regenie stops with an error if the trait is not binary, E is not a single 0/1 covariate, or E is categorical or a SNP/PRS.
+2. **Allele-coding fix for binary traits with `--no-condtl`.** When ALLELE1 is the major allele, regenie fits the minor allele internally. `ADD-INT_<E>` was then printed with the wrong sign (non-Firth) or for the other allele (Firth). It is now the E effect for ALLELE1, like the other rows, and `--print-vcov` output is also for ALLELE1. All other output rows are unchanged.
+
+### How RERI is computed
+
+Regenie fits the logistic model `logit P(Y=1) = covariates + b_E*E + b_G*G + b_GE*(G x E)`, where G is the dosage of ALLELE1 and E is 0/1. Set `OR01 = exp(b_E)`, `OR10 = exp(b_G)` and `OR11 = exp(b_E + b_G + b_GE)`, the odds ratios against the G = 0, E = 0 group for one copy of ALLELE1. Then
+
+    RERI = OR11 - OR10 - OR01 + 1
+
+RERI = 0 means no interaction on the additive scale (the joint excess odds ratio equals the sum of the two single excesses). The usual `ADD-INT_SNPx<E>` row tests `b_GE = 0`, i.e. interaction on the multiplicative (odds-ratio) scale. The two can disagree. RERI > 0 means the combined effect exceeds additivity.
+
+The SE comes from the delta method: with gradient `g = (OR11 - OR01, OR11 - OR10, OR11)` over `(b_E, b_G, b_GE)` and their covariance matrix V, `Var(RERI) = g' V g`. The test statistic is `CHISQ = (RERI/SE)^2` on 1 df, and `LOG10P` follows from it. Regenie's usual robust covariance is used; with `--firth`, V is the Wald covariance at the Firth estimates. If any coefficient is extreme (|b| >= 30) or the variance is not positive, BETA/SE are written as -1.
+
+Notes:
+- RERI is on the odds-ratio scale (it approximates a risk-ratio RERI only for rare outcomes).
+- It is per copy of the allele (additive coding of G), not for a homozygous genotype.
+- `ADD-INT_RERI_A0` is the same quantity with ALLELE0 as the effect allele (G0 = 2 - G1).
+- Testing `RERI = 0` is not the same as testing `b_GE = 0`; run both if you want both scales.
+
+### Example
+
+    regenie --step 2 --bt --pgen chunk --phenoFile pheno.txt --phenoCol Y \
+      --covarFile covar.txt --covarColList age,sex,PC1,PC2 \
+      --interaction E --reri --firth --approx --pThresh 0.05 \
+      --pred step1_pred.list --out out
+
+E must be a column of the covariate file but not listed in `--covarColList`. The RERI rows appear in the `TEST` column of the output file.
+
 ## Citation 
 Mbatchou, J., Barnard, L., Backman, J. et al. Computationally efficient whole-genome regression for quantitative and binary traits. Nat Genet 53, 1097–1103 (2021). https://doi.org/10.1038/s41588-021-00870-7
 
