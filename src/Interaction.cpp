@@ -92,6 +92,59 @@ void get_interaction_terms(const int& isnp, const int& thread, struct phenodt* p
 }
 
 
+
+// ---- RERI and ALLELE1 coding for flipped variants (binary traits) ----
+// Matrix that maps the coefficients fitted on the minor allele (G' = 2 - G) to the
+// coefficients for ALLELE1: G and GxE change sign, and each E level gains 2 x its GxE
+// term. Coefficients are on the internal scale; s_E and s_GE are the output scales.
+MatrixXd allele1_map(int const& np_all, int const& beg, int const& ncov_int, const Ref<const ArrayXd>& s_E, const Ref<const ArrayXd>& s_GE){
+  MatrixXd T = MatrixXd::Identity(np_all, np_all);
+  T(beg, beg) = -1;
+  for(int j = 0; j < ncov_int; j++){
+    T(beg+1+j, beg+1+j) = -1;
+    if(beg > 0) T(j, beg+1+j) = 2 * s_E(j) / s_GE(j);
+  }
+  return T;
+}
+
+std::string print_int_line(int const& index, int const& ipheno, string const& head, string const& model_type, string const& test_string, string const& stmp, double const& beta, double const& se, double const& tstat, double const& logp, struct in_files const* files, variant_block* snp_data, vector<snp> const& snpinfo, struct param const* params){
+  std::ostringstream buffer;
+  if(params->htp_out)
+    buffer << print_sum_stats_head_htp(index, files->pheno_names[ipheno], model_type + stmp, snpinfo, params) << print_sum_stats_htp(beta, se, tstat, logp, snp_data->af(ipheno), snp_data->info(ipheno), snp_data->mac(ipheno), snp_data->genocounts, ipheno, true, 1, params);
+  else
+    buffer << (!params->split_by_pheno && (ipheno>0) ? "" : head) << print_sum_stats((params->split_by_pheno ? snp_data->af(ipheno) : snp_data->af1),snp_data->af_case(ipheno),snp_data->af_control(ipheno),snp_data->n_rr,snp_data->n_aa, (params->split_by_pheno ? snp_data->info(ipheno) : snp_data->info1), (params->split_by_pheno ? snp_data->ns(ipheno) : snp_data->ns1),snp_data->ns_case(ipheno),snp_data->ns_control(ipheno), test_string + stmp, beta, se, tstat, logp, true, 1, params, (ipheno+1));
+  return buffer.str();
+}
+
+// RERI = OR11 - OR10 - OR01 + 1 for a 0/1 covariate E and one copy of the effect allele,
+// with a delta-method SE. b and V: coefficients (E, G, GxE) for ALLELE1 on the internal
+// scale (E in column 0, G in column 1, GxE in column 2) and their covariance.
+std::string print_reri(int const& index, int const& ipheno, string const& head, string const& model_type, string const& test_string, const Ref<const ArrayXd>& b, const Ref<const MatrixXd>& V, double const& s_E, double const& s_G, double const& s_GE, struct in_files const* files, variant_block* snp_data, vector<snp> const& snpinfo, struct param const* params){
+  Vector3d sc (1/s_E, 1/s_G, 1/s_GE);
+  Vector3d c1 = (sc.array() * b.head(3)).matrix();
+  Matrix3d V1 = sc.asDiagonal() * V.topLeftCorner(3,3) * sc.asDiagonal();
+  Matrix3d A; A << 1, 0, 2, 0, -1, 0, 0, 0, -1; // ALLELE1 -> ALLELE0 (G0 = 2 - G1)
+  std::ostringstream buffer;
+  for(int k = 0; k < 2; k++){
+    Vector3d c = (k == 0) ? c1 : Vector3d(A * c1);
+    Matrix3d Vc = (k == 0) ? V1 : Matrix3d(A * V1 * A.transpose());
+    double reri = -1, se = -1, tstat = -1, logp = -1;
+    if( c.array().abs().maxCoeff() < 30 ){
+      double o10 = exp(c(1)), o01 = exp(c(0)), o11 = exp(c.sum());
+      Vector3d g (o11 - o01, o11 - o10, o11);
+      double v = g.dot(Vc * g);
+      reri = o11 - o10 - o01 + 1;
+      if( (v > 0) && std::isfinite(v) ){
+        se = sqrt(v);
+        tstat = reri * reri / v;
+        get_logp(logp, tstat);
+      }
+    }
+    buffer << print_int_line(index, ipheno, head, model_type, test_string, (k == 0) ? "-INT_RERI" : "-INT_RERI_A0", reri, se, tstat, logp, files, snp_data, snpinfo, params);
+  }
+  return buffer.str();
+}
+
 /// Interaction tests
 void apply_interaction_tests(const int& index, const int& isnp, const int& thread, const Ref<const MatrixXd>& res, const Ref<const RowVectorXd>& sd_yres, string const& model_type, string const& test_string, struct phenodt* pheno_data, HLM& nullHLM, struct filter const* filters, struct in_files* files, struct geno_block* gblock, variant_block* snp_data, vector<snp> const& snpinfo, struct ests* m_ests, struct f_ests* fest, struct param const* params, mstream& sout){
 
@@ -520,7 +573,11 @@ void apply_interaction_tests_bt(const int& index, const int& isnp, const int& th
       Vmat = tmpMat;
     }
     if( Vmat.diagonal().minCoeff() < 0 ) continue; // if robust SE computation fails
-    if(snp_data->flipped) bhat *= -1;
+    if(snp_data->flipped){ // fitted on the minor allele: map to ALLELE1 coding (also fixes the E main effect)
+      MatrixXd T = allele1_map(np+beg, beg, params->ncov_interaction, pheno_data->scl_inter_X, pheno_data->scf_i[thread]);
+      bhat = (T * bhat.matrix()).array();
+      Vmat = T * Vmat * T.transpose();
+    }
 
     ///////////////////////
     //////  interaction tests
@@ -670,6 +727,9 @@ void apply_interaction_tests_bt(const int& index, const int& isnp, const int& th
     else 
       buffer << (!params->split_by_pheno && (i>0) ? "" : head) << print_sum_stats((params->split_by_pheno ? snp_data->af(i) : snp_data->af1),snp_data->af_case(i),snp_data->af_control(i),snp_data->n_rr,snp_data->n_aa, (params->split_by_pheno ? snp_data->info(i) : snp_data->info1), (params->split_by_pheno ? snp_data->ns(i) : snp_data->ns1),snp_data->ns_case(i),snp_data->ns_control(i), test_string + stmp, -1, -1, tstat, logp, true, np, params, (i+1));
 
+    if(params->reri)
+      buffer << print_reri(index, i, head, model_type, test_string, bhat, Vmat, pheno_data->scl_inter_X(0), snp_data->scale_fac, pheno_data->scf_i[thread](0), files, snp_data, snpinfo, params);
+
     //if(isnp==0 & i==0) cerr << endl << buffer.str() << endl;
     snp_data->sum_stats[i].append( buffer.str() );
 
@@ -713,19 +773,32 @@ std::string apply_interaction_tests_firth(const int& index, const int& isnp, con
     return "";
   //if(isnp==0 & ipheno==0)cerr << bhat << "\n\n" << se << endl;exit(-1);
 
+  // Wald covariance at the Firth estimates; b1/Vw for ALLELE1 coding
+  ArrayXd b1 = bhat;
+  MatrixXd Vw;
+  bool need_vw = (params->print_vcov || params->reri || snp_data->flipped) && !params->gwas_condtl;
+  if(need_vw){
+    ArrayXd wvec = mask.select( ( pivec * (1 - pivec) ).sqrt(), 0);
+    MatrixXd XtW = pheno_data->Hmat[thread].transpose() * wvec.matrix().asDiagonal();
+    ColPivHouseholderQR<MatrixXd> qr(XtW * XtW.transpose());
+    Vw = qr.inverse();
+    if(snp_data->flipped){
+      MatrixXd T = allele1_map(np+beg, beg, params->ncov_interaction, pheno_data->scl_inter_X, pheno_data->scf_i[thread]);
+      b1 = (T * bhat.matrix()).array();
+      Vw = T * Vw * T.transpose();
+    }
+  }
+
   // print cov(beta) (rescale)
   if(params->print_vcov && !params->gwas_condtl){
     Files fout;
     fout.openForWrite( files->out_file + "_" + files->pheno_names[ipheno] + "_" + filters->interaction_cov + "_" + snpinfo[index].ID + ".vcov", sout);
-    ArrayXd wvec = mask.select( ( pivec * (1 - pivec) ).sqrt(), 0);
-    MatrixXd XtW = pheno_data->Hmat[thread].transpose() * wvec.matrix().asDiagonal();
-    ColPivHouseholderQR<MatrixXd> qr(XtW * XtW.transpose());
     MatrixXd scvec (pheno_data->Hmat[thread].cols(), 1);
     scvec.col(0).array().head( pheno_data->scl_inter_X.size() ) = 1/pheno_data->scl_inter_X;
     scvec(beg, 0) = 1/snp_data->scale_fac;
     scvec.col(0).array().tail( pheno_data->scf_i[thread].size() ) = 1/pheno_data->scf_i[thread];
     IOFormat Fmt(StreamPrecision, DontAlignCols, " ", "\n", "", "","","");
-    fout << (scvec.col(0).asDiagonal() * qr.inverse() * scvec.col(0).asDiagonal()).format(Fmt); 
+    fout << (scvec.col(0).asDiagonal() * Vw * scvec.col(0).asDiagonal()).format(Fmt); 
     fout.closeFile();
   }
 
@@ -742,11 +815,9 @@ std::string apply_interaction_tests_firth(const int& index, const int& isnp, con
       else
         stmp="-INT_" + filters->interaction_cov; // single cov
 
-      // print sum_stats
-      if(params->htp_out) 
-        buffer << print_sum_stats_head_htp(index, files->pheno_names[ipheno], model_type + stmp, snpinfo, params) << print_sum_stats_htp(bhat(j)/pheno_data->scl_inter_X(j), se(j)/pheno_data->scl_inter_X(j), -1, -1, snp_data->af(ipheno), snp_data->info(ipheno), snp_data->mac(ipheno), snp_data->genocounts, ipheno, true, 1, params);
-      else 
-        buffer << (!params->split_by_pheno && (ipheno>0) ? "" : head) << print_sum_stats((params->split_by_pheno ? snp_data->af(ipheno) : snp_data->af1),snp_data->af_case(ipheno),snp_data->af_control(ipheno),snp_data->n_rr,snp_data->n_aa, (params->split_by_pheno ? snp_data->info(ipheno) : snp_data->info1), (params->split_by_pheno ? snp_data->ns(ipheno) : snp_data->ns1),snp_data->ns_case(ipheno),snp_data->ns_control(ipheno), test_string + stmp, bhat(j)/pheno_data->scl_inter_X(j), se(j)/pheno_data->scl_inter_X(j), -1, -1, true, 1, params, (ipheno+1));
+      // print sum_stats (for a flipped variant, E levels use the ALLELE1 coding and the Wald SE)
+      double se_e = (snp_data->flipped && (j < params->ncov_interaction)) ? sqrt(Vw(j,j)) : se(j);
+      buffer << print_int_line(index, ipheno, head, model_type, test_string, stmp, b1(j)/pheno_data->scl_inter_X(j), se_e/pheno_data->scl_inter_X(j), -1, -1, files, snp_data, snpinfo, params);
     }
   }
 
@@ -857,6 +928,9 @@ std::string apply_interaction_tests_firth(const int& index, const int& isnp, con
   }
 
   //if(isnp==0 & ipheno==0) cerr << endl << buffer.str() << endl; exit(-1);
+
+  if(params->reri)
+    buffer_joint << print_reri(index, ipheno, head, model_type, test_string, b1, Vw, pheno_data->scl_inter_X(0), snp_data->scale_fac, pheno_data->scf_i[thread](0), files, snp_data, snpinfo, params);
 
   snp_data->test_fail_inter[ipheno] = false;
   return buffer.str() + buffer_joint.str();

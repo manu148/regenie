@@ -300,6 +300,7 @@ void read_params_and_check(int& argc, char *argv[], struct param* params, struct
     ("skip-scaleG", "compute LD matrix based on unscaled genotypes")
     ("sparse-thr", "threshold used to sparsify the LD matrix", cxxopts::value<double>(params->ld_sparse_thr),"FLOAT(=0)")
     ("print-vcov", "print variance-covariance matrix for interaction test to file")
+    ("reri", "with --interaction on a binary trait and a 0/1 covariate, also output the relative excess risk due to interaction (RERI) per copy of ALLELE1 and of ALLELE0 (implies --no-condtl)")
     ;
 
   // extra options
@@ -519,6 +520,7 @@ void read_params_and_check(int& argc, char *argv[], struct param* params, struct
     if( vm.count("no-robust") ) params->no_robust = true;
     if( vm.count("hlm-novquad") ) params->hlm_vquad = false;
     if( vm.count("print-vcov") ) params->print_vcov = true;
+    if( vm.count("reri") ) params->reri = true;
     if( vm.count("compute-corr") || vm.count("output-corr-text") ) {
       params->getCorMat = true;
       params->cormat_force_vars = (vm.count("forcein-vars") && vm.count("extract")) || vm.count("ld-extract");
@@ -623,7 +625,7 @@ void read_params_and_check(int& argc, char *argv[], struct param* params, struct
       check_inter_var(filters->interaction_cov, filters->interaction_cov_null_level, sout);
       if(!vm.count("interaction-snp") && !in_map(filters->interaction_cov,filters->cov_colKeep_names))
         filters->cov_colKeep_names[filters->interaction_cov] = true; // assume qt
-      if(vm.count("no-condtl") || (vm.count("interaction-snp") && !vm.count("force-condtl")) )
+      if(vm.count("no-condtl") || vm.count("reri") || (vm.count("interaction-snp") && !vm.count("force-condtl")) )
         params->gwas_condtl = false;
     }
     if( (params->run_mode ==2) && vm.count("interaction-prs") ) {

@@ -119,7 +119,7 @@ add_executable(regenie
 target_include_directories(regenie PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 set(CMAKE_CXX_FLAGS "-O3 -Wall -pedantic -ffast-math -Wno-unused-local-typedefs -Wno-deprecated-declarations -Wno-long-long -Wno-c11-extensions -fPIC")
-add_definitions(-DVERSION_NUMBER="${RG_VERSION}")
+add_definitions(-DVERSION_NUMBER="${RG_VERSION}-reri")
 
 if("${UNAME_S}" STREQUAL "Linux")
   find_package(OpenMP REQUIRED)
